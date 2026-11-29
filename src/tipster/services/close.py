@@ -93,6 +93,8 @@ class CloseService:
                 continue
             result.records.append(batch.request)
             self._runs.record_request(result.run_id, batch.request)
+            # p. ej. «pinnacle totals: línea 2.75 ignorada (solo 2.5)»: explica un cierre perdido
+            result.warnings.extend(f"{competition_id}: {w}" for w in batch.warnings)
             for pick in picks:
                 self._close_pick(pick, batch.quotes, result)
         self._runs.finish(result.run_id, "error" if result.aborted else "ok")

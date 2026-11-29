@@ -40,15 +40,16 @@ def _record(endpoint: str = "/v4/sports/soccer_spain_la_liga/odds") -> RequestRe
 class FakeOdds:
     name = "the_odds_api"
 
-    def __init__(self, quotes: list[OddsQuote]) -> None:
+    def __init__(self, quotes: list[OddsQuote], warnings: list[str] | None = None) -> None:
         self.quotes = quotes
+        self.warnings = warnings or []
         self.requests: list[OddsRequest] = []
 
     def fetch_odds(self, request: OddsRequest) -> OddsBatch:
         self.requests.append(request)
         return OddsBatch(
             competition_id=request.competition_id, events=[], external_ids={},
-            quotes=self.quotes, request=_record(), warnings=[],
+            quotes=self.quotes, request=_record(), warnings=self.warnings,
         )  # fmt: skip
 
     def list_competitions(self):  # type: ignore[no-untyped-def]
@@ -217,6 +218,16 @@ def test_sin_cuota_de_pinnacle_no_se_inventa_nada(conn: sqlite3.Connection) -> N
     result = _close(conn, FakeOdds([]))
     assert result.captured == [] and len(result.missing) == 1
     assert conn.execute("SELECT closing_odds, clv FROM picks").fetchone()[0] is None
+
+
+def test_sin_la_linea_25_el_cierre_se_pierde_y_el_aviso_lo_explica(
+    conn: sqlite3.Connection,
+) -> None:
+    pick = _open(conn, "e1", minutes_to_kickoff=10, market_id="ou_2.5", selection="mas")
+    warning = "pinnacle totals: línea 2.75 ignorada (solo 2.5)"
+    result = _close(conn, FakeOdds([], warnings=[warning]))
+    assert result.captured == [] and pick not in result.unreliable
+    assert result.missing and f"laliga: {warning}" in result.warnings
 
 
 def test_close_con_over_under(conn: sqlite3.Connection) -> None:

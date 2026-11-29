@@ -40,4 +40,4 @@ mkdir -p data/logs
   echo "== $(date -u +%FT%TZ) close ($due picks en ventana)"
   # PYTHONPATH: macOS marca como oculto el .pth editable del .venv y Python 3.12 lo ignora
   PYTHONPATH="$ROOT/src" "$ROOT/.venv/bin/python" -m tipster close
-} >>data/logs/close.log 2>&1
+} 2>&1 | tee -a data/logs/close.log # también a la salida: en Actions queda en el log del run
