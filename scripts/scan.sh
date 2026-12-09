@@ -13,7 +13,7 @@ rc=0
 {
   echo "== $(date -u +%FT%TZ) scan"
   "${PY[@]}" scan
-} >>data/logs/scan.log 2>&1 || rc=$?
+} 2>&1 | tee -a data/logs/scan.log || rc=$? # también a la salida: en Actions queda en el log
 # Avisos por Telegram: opcionales, nunca hacen fallar el cron (sin token solo dejan un aviso en el
 # log). Se envían aunque el scan haya fallado: `--alerts` avisa de la ejecución en error.
 "${PY[@]}" notify --picks >>data/logs/notify.log 2>&1 || true
