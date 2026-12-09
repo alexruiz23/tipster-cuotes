@@ -43,6 +43,11 @@ COMPETITIONS: Mapping[str, CompetitionSpec] = MappingProxyType(
             _football("bundesliga", "Bundesliga", "soccer_germany_bundesliga"),
             _football("ligue_1", "Ligue 1", "soccer_france_ligue_one"),
             _football("champions", "Champions League", "soccer_uefa_champs_league"),
+            # Ampliación del 2026-12-09 (BACKLOG 62): más partidos con las mismas reglas. Claves NO
+            # VERIFICADAS con /v4/sports: el scan las contrasta y salta con aviso la que no exista.
+            _football("championship", "Championship", "soccer_efl_champ"),
+            _football("eredivisie", "Eredivisie", "soccer_netherlands_eredivisie"),
+            _football("primeira", "Primeira Liga", "soccer_portugal_primeira_liga"),
         )
     }
 )

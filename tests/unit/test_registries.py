@@ -11,7 +11,7 @@ from tipster.domain.sports import SPORTS, SportId
 from tipster.errors import RegistryError
 
 
-def test_las_siete_competiciones_son_de_futbol_y_tienen_clave_de_the_odds_api() -> None:
+def test_las_diez_competiciones_son_de_futbol_y_tienen_clave_de_the_odds_api() -> None:
     assert set(COMPETITIONS) == {
         "laliga",
         "segunda",
@@ -20,6 +20,9 @@ def test_las_siete_competiciones_son_de_futbol_y_tienen_clave_de_the_odds_api() 
         "bundesliga",
         "ligue_1",
         "champions",
+        "championship",
+        "eredivisie",
+        "primeira",
     }
     for spec in COMPETITIONS.values():
         assert spec.sport in SPORTS
