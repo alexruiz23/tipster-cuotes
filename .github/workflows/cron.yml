@@ -16,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       accion:
-        description: "Forzar un trabajo (auto = decide solo; status = muestra el estado; abiertos = manda por Telegram los picks abiertos)"
+        description: "Forzar un trabajo (auto = decide solo; status = muestra el estado; abiertos = manda por Telegram los picks abiertos; aviso = reenvía el aviso del último scan)"
         type: choice
-        options: [auto, scan, settle, close, status, abiertos, take, void]
+        options: [auto, scan, settle, close, status, abiertos, aviso, take, void]
         default: auto
       pick_id:
         description: "take/void: id del pick (sale en el aviso de Telegram, p. ej. 12)"
@@ -89,7 +89,7 @@ jobs:
           for job in scan settle close; do
             if bash scripts/due.sh "$job"; then echo "$job=1" >> "$GITHUB_OUTPUT"; any=1; fi
           done
-          case "$FORCE" in status|abiertos|take|void) any=1 ;; esac
+          case "$FORCE" in status|abiertos|aviso|take|void) any=1 ;; esac
           echo "any=$any" >> "$GITHUB_OUTPUT"
 
       # Las dependencias solo se instalan si hay trabajo: un disparo ocioso dura segundos
@@ -126,6 +126,7 @@ jobs:
           [ "$DUE_SCAN" = 1 ] && { bash scripts/scan.sh || rc=$?; }
           [ "$FORCE" = status ] && { $PY status || rc=$?; }
           [ "$FORCE" = abiertos ] && { $PY notify --open || rc=$?; }
+          [ "$FORCE" = aviso ] && { $PY notify --picks || rc=$?; }
           case "$FORCE" in take|void) $PY status || true ;; esac
           exit "$rc"
 

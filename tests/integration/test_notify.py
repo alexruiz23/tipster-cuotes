@@ -14,12 +14,14 @@ from tipster.cli import app as cli
 from tipster.config import Settings
 from tipster.providers.base import MatchScore
 from tipster.services.notify import (
+    MAX_REJECTED_LISTED,
     alerts,
     alerts_text,
     discards_text,
     mark_sent,
     open_text,
     picks_text,
+    scan_overview,
     settled_text,
     unsent,
 )
@@ -58,9 +60,11 @@ def _sent(monkeypatch: pytest.MonkeyPatch, ok: bool = True) -> list[tuple[str, s
 def test_picks_text_lista_solo_los_picks_con_stake(db: Path) -> None:
     conn = connect(db)
     text = picks_text(conn, TZ)
-    assert text.startswith("Último scan: 1 picks con stake")
-    assert "@ 11" in text and "stake 1.00 €" in text and "verifica la cuota" in text
-    assert text.count("–") == 1  # un solo partido
+    head = text.partition("\nRechazados")[0]
+    assert head.startswith("Scan ") and "partidos en" in head.splitlines()[0]
+    assert head.splitlines()[1] == "Último scan: 1 picks con stake"
+    assert "@ 11" in head and "stake 1.00 €" in head and "verifica la cuota" in head
+    assert head.count("–") == 1  # un solo partido con stake
     conn.close()
 
 
@@ -92,7 +96,8 @@ def test_notify_envia_picks_y_estado_con_las_credenciales_del_entorno(
     result = CliRunner().invoke(cli.app, ["notify", "--picks", "--status", "--db", str(db)])
     assert result.exit_code == 0, result.output
     assert [(s[1], s[2]) for s in sent] == [("tok", "-100")] * 2
-    assert sent[0][0].startswith("Último scan") and sent[1][0].startswith("PAPER TRADING")
+    assert sent[0][0].startswith("Scan ") and "Último scan" in sent[0][0]
+    assert sent[1][0].startswith("PAPER TRADING")
 
 
 def test_notify_settle_sin_liquidados_no_envia_nada(
@@ -280,10 +285,14 @@ def test_picks_text_sin_stake_explica_por_que(db: Path) -> None:
     conn = connect(":memory:")
     _scan_con_descartes(conn, [(NO_ROOM, 0.0), (NO_ROOM, 0.0), (ALREADY_OPEN, 0.0)])
     text = picks_text(conn, TZ)
-    assert text == (
+    assert (
         "Último scan: sin picks con stake.\n3 con valor sin stake: 2 tope diario de exposición"
         " · 1 partido con pick ya abierto"
-    )
+    ) in text
+    # y el detalle de cada rechazado, con su cuota y su motivo
+    assert "Rechazados (3):" in text
+    assert text.count("tope diario de exposición") == 3  # 1 en el resumen + 2 en el detalle
+    assert "@ 2.2 en" in text and "EV " in text
     conn.close()
 
 
@@ -291,8 +300,9 @@ def test_picks_text_con_stake_tambien_resume_los_descartes() -> None:
     conn = connect(":memory:")
     _scan_con_descartes(conn, [("stake 0.96 (flat)", 0.96), (ONE_PER_EVENT, 0.0)])
     text = picks_text(conn, TZ)
-    assert text.startswith("Último scan: 1 picks con stake")
-    assert text.endswith("1 con valor sin stake: 1 otro pick del partido con más EV")
+    assert text.splitlines()[1] == "Último scan: 1 picks con stake"
+    assert "1 con valor sin stake: 1 otro pick del partido con más EV" in text
+    assert "Rechazados (1):" in text
     conn.close()
 
 
@@ -304,5 +314,22 @@ def test_sin_oportunidades_no_se_anade_resumen() -> None:
         " VALUES ('scan', '2026-11-17T10:00:00+00:00', 'ok', '{}')"
     ).lastrowid
     assert discards_text(conn, run) == ""
-    assert picks_text(conn, TZ) == "Último scan: sin picks con stake."
+    assert picks_text(conn, TZ) == (
+        "Scan 17/11 11:00: sin partidos con cuotas.\nÚltimo scan: sin picks con stake."
+    )
+    conn.close()
+
+
+def test_el_aviso_dice_que_miro_el_scan_y_limita_la_lista() -> None:
+    conn = connect(":memory:")
+    reasons: list[tuple[str, float | None]] = [("a más de 4 días", 0.0)] * (MAX_REJECTED_LISTED + 3)
+    run = _scan_con_descartes(conn, reasons)
+    conn.execute("UPDATE provider_requests SET run_id = ?", (run,))  # todas las cuotas, un scan
+    conn.execute("UPDATE events SET competition_id = 'eredivisie' WHERE id = 'd0'")
+    overview = scan_overview(conn, run, TZ)
+    assert "partidos en 2 competiciones" in overview
+    assert "eredivisie 1" in overview
+    text = picks_text(conn, TZ)
+    assert f"Rechazados ({MAX_REJECTED_LISTED + 3}):" in text
+    assert "… y 3 más" in text
     conn.close()

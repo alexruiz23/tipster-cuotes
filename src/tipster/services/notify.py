@@ -72,22 +72,70 @@ def discards_text(conn: sqlite3.Connection, run: int | None) -> str:
     return f"{len(rows)} con valor sin stake: {detail}"
 
 
-def picks_text(conn: sqlite3.Connection, tz: ZoneInfo) -> str:
-    """Picks con stake del último scan que siguen abiertos, y por qué no hay más."""
-    run = conn.execute("SELECT MAX(id) FROM runs WHERE command = 'scan'").fetchone()[0]
-    rows = (
-        conn.execute(
-            f"SELECT {_PICK_COLS}, p.id {_FROM} WHERE p.run_id = ? AND p.stake > 0 "
-            "AND p.status = 'abierto' ORDER BY e.kickoff_utc, p.ev DESC",
-            (run,),
-        ).fetchall()
-        if run is not None
-        else []
-    )
-    discards = discards_text(conn, run)
+MAX_REJECTED_LISTED = 40  # Telegram trocea; más allá de esto el detalle ya no se lee
+
+
+def scan_overview(conn: sqlite3.Connection, run: int, tz: ZoneInfo) -> str:
+    """Qué miró el scan: fecha, competiciones y partidos con cuotas en cada una."""
+    started = conn.execute("SELECT started_at FROM runs WHERE id = ?", (run,)).fetchone()
+    rows = conn.execute(
+        "SELECT e.competition_id, COUNT(DISTINCT e.id) FROM odds_quotes q"
+        " JOIN provider_requests r ON r.id = q.request_id JOIN events e ON e.id = q.event_id"
+        " WHERE r.run_id = ? GROUP BY e.competition_id ORDER BY 2 DESC, 1",
+        (run,),
+    ).fetchall()
+    when = "" if started is None else from_iso(started[0]).astimezone(tz).strftime(" %d/%m %H:%M")
     if not rows:
-        return "Último scan: sin picks con stake." + (f"\n{discards}" if discards else "")
-    lines = [f"Último scan: {len(rows)} picks con stake"]
+        return f"Scan{when}: sin partidos con cuotas."
+    total = sum(n for _, n in rows)
+    detail = " · ".join(f"{comp} {n}" for comp, n in rows)
+    return f"Scan{when}: {total} partidos en {len(rows)} competiciones ({detail})"
+
+
+def rejected_text(conn: sqlite3.Connection, run: int, tz: ZoneInfo) -> str:
+    """Cada VALUE del scan que se quedó sin stake, con su cuota, casa, EV y motivo."""
+    rows = conn.execute(
+        f"SELECT {_PICK_COLS}, p.id, p.reasons_json, p.label {_FROM}"
+        " WHERE p.run_id = ? AND (p.stake IS NULL OR p.stake = 0)"
+        " ORDER BY e.kickoff_utc, p.ev DESC",
+        (run,),
+    ).fetchall()
+    if not rows:
+        return ""
+    lines = [f"Rechazados ({len(rows)}):"]
+    for row in rows[:MAX_REJECTED_LISTED]:
+        home, away, ko, market, sel, book, price, ev, *_, pick_id, reasons_json, label = row
+        when = from_iso(ko).astimezone(tz).strftime("%d/%m %H:%M")
+        why = (
+            "posible error de cuota"
+            if label == "POSIBLE_ERROR"
+            else discard_label((json.loads(reasons_json) or [""])[-1])
+        )
+        lines.append(
+            f"#{pick_id} {home} – {away} ({when})\n  {market} {sel} @ {price:g} en {book} · "
+            f"EV {ev * 100:+.1f} % · {why}"
+        )
+    if len(rows) > MAX_REJECTED_LISTED:
+        lines.append(f"… y {len(rows) - MAX_REJECTED_LISTED} más")
+    return "\n".join(lines)
+
+
+def picks_text(conn: sqlite3.Connection, tz: ZoneInfo) -> str:
+    """Aviso del último scan: qué miró, picks con stake abiertos, y los rechazados con detalle."""
+    run = conn.execute("SELECT MAX(id) FROM runs WHERE command = 'scan'").fetchone()[0]
+    if run is None:
+        return "Último scan: sin picks con stake."
+    rows = conn.execute(
+        f"SELECT {_PICK_COLS}, p.id {_FROM} WHERE p.run_id = ? AND p.stake > 0 "
+        "AND p.status = 'abierto' ORDER BY e.kickoff_utc, p.ev DESC",
+        (run,),
+    ).fetchall()
+    discards = discards_text(conn, run)
+    lines = [scan_overview(conn, run, tz)]
+    if not rows:
+        lines.append("Último scan: sin picks con stake.")
+    else:
+        lines.append(f"Último scan: {len(rows)} picks con stake")
     for home, away, ko, market, sel, book, price, ev, stake, feed_es, _, _, pick_id in rows:
         when = from_iso(ko).astimezone(tz).strftime("%d/%m %H:%M")
         warn = "" if feed_es else " · verifica la cuota en la web .es"
@@ -97,6 +145,9 @@ def picks_text(conn: sqlite3.Connection, tz: ZoneInfo) -> str:
         )
     if discards:
         lines.append(discards)
+    rejected = rejected_text(conn, run, tz)
+    if rejected:
+        lines += ["", rejected]
     return "\n".join(lines)
 
 

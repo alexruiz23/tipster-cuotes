@@ -27,7 +27,7 @@ def test_envia_json_a_la_url_del_bot(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_recorta_mensajes_largos(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_divide_los_mensajes_largos_por_lineas(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[str] = []
 
     def post(url: str, *, json: dict[str, str], timeout: float) -> _Resp:
@@ -35,8 +35,16 @@ def test_recorta_mensajes_largos(monkeypatch: pytest.MonkeyPatch) -> None:
         return _Resp(200)
 
     monkeypatch.setattr(httpx, "post", post)
-    telegram.send_message("x" * 5000, token="t", chat_id="1")
-    assert len(sent[0]) == telegram.MAX_LEN
+    lines = [f"linea {i:04d} " + "x" * 90 for i in range(100)]  # ~10 000 caracteres
+    assert telegram.send_message("\n".join(lines), token="t", chat_id="1")
+    assert len(sent) == 3 and all(len(m) <= telegram.MAX_LEN for m in sent)
+    assert "\n".join(sent).split("\n") == lines  # no se pierde ni se corta ninguna línea
+
+
+def test_una_linea_enorme_se_corta_en_trozos() -> None:
+    chunks = telegram.split_message("y" * 9000)
+    assert [len(c) for c in chunks] == [4096, 4096, 808]
+    assert telegram.split_message("") == [""]
 
 
 def test_token_invalido_avisa_y_no_lanza(
