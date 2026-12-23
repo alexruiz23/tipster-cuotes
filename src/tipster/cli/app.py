@@ -425,7 +425,8 @@ def close_command(
     finally:
         conn.close()
     console.print(
-        f"Cierres fiables: {len(result.captured)} · no fiables: {len(result.unreliable)}",
+        f"Cierres fiables: {len(result.captured)} · no fiables: {len(result.unreliable)}"
+        f" · recuperados con líneas alternativas: {len(result.recovered)}",
         markup=False,
     )
     for line in [*result.missing, *result.warnings]:

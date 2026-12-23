@@ -5,7 +5,9 @@ capturar (el cierre guardado es el más cercano al inicio); si la repetición no
 conserva la anterior. Nunca se inventa una cuota: sin cuota de Pinnacle no hay cierre, y un cierre
 dudoso se guarda como no fiable y no entra en el CLV. Un cierre es fiable si se capturó dentro de
 la ventana previa al inicio; el `last_update` se guarda pero no decide (es una marca de la
-captura, ADR 012). Si el precio de Pinnacle no se mueve en la ventana, esa es su cuota de cierre.
+captura, ADR 012). Si Pinnacle ha movido su línea principal de goles (de 2.5 a 2.75, p. ej.), la de
+2.5 se pide aparte en las líneas alternativas de ese partido (BACKLOG 64). Si el precio de
+Pinnacle no se mueve en la ventana, esa es su cuota de cierre.
 """
 
 from collections import defaultdict
@@ -15,6 +17,7 @@ from datetime import datetime, timedelta
 
 from tipster.config import Settings
 from tipster.domain.markets import get_market
+from tipster.domain.models import OddsQuote
 from tipster.errors import (
     BudgetExceededError,
     ProviderAuthError,
@@ -22,7 +25,7 @@ from tipster.errors import (
     QuotaExhaustedError,
 )
 from tipster.pricing.devig import DevigMethod
-from tipster.providers.base import OddsProvider, OddsRequest, RequestRecord
+from tipster.providers.base import ClosingOddsProvider, OddsBatch, OddsRequest, RequestRecord
 from tipster.storage.repositories import RunRepository
 from tipster.storage.tracking import OpenPick, SqliteTrackingRepository
 from tipster.tracking.clv import closing_fair_odds, clv
@@ -39,6 +42,7 @@ class CloseResult:
     missing: list[str] = field(default_factory=list)  # picks sin cuota de cierre de Pinnacle
     warnings: list[str] = field(default_factory=list)
     records: list[RequestRecord] = field(default_factory=list)
+    recovered: list[int] = field(default_factory=list)  # cierre sacado de líneas alternativas
     aborted: str | None = None
 
 
@@ -46,7 +50,7 @@ class CloseService:
     def __init__(
         self,
         *,
-        provider: OddsProvider,
+        provider: ClosingOddsProvider,
         tracking: SqliteTrackingRepository,
         runs: RunRepository,
         settings: Settings,
@@ -95,12 +99,57 @@ class CloseService:
             self._runs.record_request(result.run_id, batch.request)
             # p. ej. «pinnacle totals: línea 2.75 ignorada (solo 2.5)»: explica un cierre perdido
             result.warnings.extend(f"{competition_id}: {w}" for w in batch.warnings)
-            for pick in picks:
-                self._close_pick(pick, batch.quotes, result)
+            pending = [p for p in picks if not self._close_pick(p, batch.quotes, result)]
+            # después de guardar los que sí tenían cuota: un fallo aquí no los pierde
+            self._recover(pending, batch, result)
+            if result.aborted:
+                break
         self._runs.finish(result.run_id, "error" if result.aborted else "ok")
         return result
 
-    def _close_pick(self, pick: OpenPick, quotes: list, result: CloseResult) -> None:  # type: ignore[type-arg]
+    def _recover(self, pending: list[OpenPick], batch: OddsBatch, result: CloseResult) -> None:
+        """Busca en las líneas alternativas el cierre de los picks sin cuota en la principal.
+
+        Una petición por partido y mercado, aunque haya varios picks."""
+        groups: dict[tuple[str, str], list[OpenPick]] = defaultdict(list)
+        for pick in pending:
+            groups[(pick.event_id, pick.market_id)].append(pick)
+        for (event_id, market_id), picks in groups.items():
+            quotes: list[OddsQuote] = []
+            external_id = batch.external_ids.get(event_id)
+            if external_id is not None and not result.aborted:
+                quotes = self._alternate_quotes(picks[0], external_id, market_id, result)
+            for pick in picks:
+                if self._close_pick(pick, quotes, result):
+                    result.recovered.append(pick.id)
+                else:
+                    result.missing.append(
+                        f"{pick.home_team} – {pick.away_team} ({pick.market_id}): "
+                        "sin cuota de Pinnacle"
+                    )
+
+    def _alternate_quotes(
+        self, pick: OpenPick, external_id: str, market_id: str, result: CloseResult
+    ) -> list[OddsQuote]:
+        try:
+            batch = self._provider.fetch_alternate_odds(
+                pick.competition_id, external_id, market_id, PINNACLE
+            )
+        except BudgetExceededError as exc:
+            result.aborted = f"presupuesto de créditos agotado: {exc}"
+        except _FATAL as exc:
+            result.aborted = str(exc)
+        except ProviderError as exc:
+            result.warnings.append(f"{pick.competition_id}, líneas alternativas: {exc}")
+        else:
+            if batch is not None:
+                result.records.append(batch.request)
+                self._runs.record_request(result.run_id, batch.request)
+                return batch.quotes
+        return []
+
+    def _close_pick(self, pick: OpenPick, quotes: list[OddsQuote], result: CloseResult) -> bool:
+        """Guarda el cierre si están todas las selecciones de Pinnacle; False si falta alguna."""
         s = self._settings
         selections = get_market(pick.market_id).selections
         prices = {
@@ -111,10 +160,7 @@ class CloseService:
             and q.bookmaker_id == PINNACLE
         }
         if set(prices) != set(selections):
-            result.missing.append(
-                f"{pick.home_team} – {pick.away_team} ({pick.market_id}): sin cuota de Pinnacle"
-            )
-            return
+            return False
         raw = tuple(prices[name].price for name in selections)
         index = selections.index(pick.selection)
         quote = prices[pick.selection]
@@ -139,3 +185,4 @@ class CloseService:
             ),
         )
         (result.captured if reliable else result.unreliable).append(pick.id)
+        return True

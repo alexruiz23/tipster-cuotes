@@ -89,6 +89,51 @@ class TheOddsApiProvider:
             warnings=mapped.warnings,
         )
 
+    def fetch_alternate_odds(
+        self, competition_id: str, external_event_id: str, market_id: str, bookmaker_id: str
+    ) -> OddsBatch | None:
+        """Líneas alternativas de un partido; None si el mercado no las tiene (p. ej. 1X2).
+
+        `/odds` solo trae la línea principal de cada casa: si Pinnacle la mueve de 2.5 a 2.75, la
+        de 2.5 solo está aquí. 1 crédito por partido (comprobado el 23/12/2026)."""
+        alternate_key = MARKETS[market_id].alternate_key
+        if alternate_key is None:
+            return None
+        sport_key = get_competition(competition_id).provider_keys[self.name]
+        result = self._fetcher.get_json(
+            f"/v4/sports/{sport_key}/events/{external_event_id}/odds",
+            {
+                "bookmakers": get_bookmaker(bookmaker_id).provider_keys[self.name],
+                "markets": alternate_key,
+                "oddsFormat": "decimal",
+                "dateFormat": "iso",
+            },
+            estimated_cost=1,
+        )
+        try:
+            events = EVENTS.validate_python([result.data])  # este endpoint devuelve un solo evento
+        except ValidationError as exc:
+            raise ProviderResponseError(
+                f"{self.name}: respuesta de líneas alternativas con formato inesperado",
+                result.record,
+            ) from exc
+        mapped = map_events(
+            events,
+            competition_id=competition_id,
+            market_ids=(market_id,),
+            captured_at=result.captured_at,
+            source=self._fetcher.source,
+            alternate=True,
+        )
+        return OddsBatch(
+            competition_id=competition_id,
+            events=mapped.events,
+            external_ids=mapped.external_ids,
+            quotes=mapped.quotes,
+            request=result.record,
+            warnings=mapped.warnings,
+        )
+
     def fetch_scores(self, competition_id: str, days_from: int = 1) -> ScoreBatch:
         """Resultados de los últimos `days_from` días. Coste según la documentación: 2 con
         `daysFrom` (nivel C, NO VERIFICADO con una llamada real)."""

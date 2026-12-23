@@ -82,6 +82,14 @@ class OddsProvider(Protocol):
     def fetch_odds(self, request: OddsRequest) -> OddsBatch: ...
 
 
+class ClosingOddsProvider(OddsProvider, Protocol):
+    """Lo que necesita `close`: además de la línea principal, poder pedir las alternativas."""
+
+    def fetch_alternate_odds(
+        self, competition_id: str, external_event_id: str, market_id: str, bookmaker_id: str
+    ) -> OddsBatch | None: ...
+
+
 @dataclass(frozen=True)
 class MatchScore:
     external_id: str  # id del evento en el proveedor

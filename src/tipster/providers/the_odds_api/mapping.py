@@ -25,6 +25,7 @@ class MarketMapping:
     provider_key: str
     line: float | None
     resolve: Callable[[TOAOutcome, TOAEvent], str | None]  # selección canónica o None
+    alternate_key: str | None = None  # mercado con las demás líneas (solo por evento)
 
 
 def _h2h(outcome: TOAOutcome, event: TOAEvent) -> str | None:
@@ -39,7 +40,7 @@ def _totals(outcome: TOAOutcome, event: TOAEvent) -> str | None:
 MARKETS: Mapping[str, MarketMapping] = MappingProxyType(
     {
         "1x2": MarketMapping("h2h", None, _h2h),
-        "ou_2.5": MarketMapping("totals", 2.5, _totals),
+        "ou_2.5": MarketMapping("totals", 2.5, _totals, "alternate_totals"),
     }
 )
 
@@ -64,7 +65,10 @@ def map_events(
     market_ids: Sequence[str],
     captured_at: datetime,
     source: str,
+    alternate: bool = False,
 ) -> MappedBatch:
+    """Con `alternate`, lee el mercado de líneas alternativas, donde lo normal es que vengan muchas
+    líneas además de la buscada: no se avisa de cada una."""
     wanted = [(market_id, MARKETS[market_id]) for market_id in market_ids]
     warnings: dict[str, None] = {}  # ordenado y sin duplicados
     mapped_events: list[Event] = []
@@ -90,7 +94,7 @@ def map_events(
                 continue
             for market in bookmaker.markets:
                 for market_id, mapping in wanted:
-                    if market.key != mapping.provider_key:
+                    if market.key != (mapping.alternate_key if alternate else mapping.provider_key):
                         continue
                     last_update = market.last_update or bookmaker.last_update
                     if last_update is None:
@@ -100,10 +104,11 @@ def map_events(
                         if mapping.line is not None and (
                             outcome.point is None or abs(outcome.point - mapping.line) > LINE_TOL
                         ):
-                            warnings[
-                                f"{bookmaker.key} {market.key}: línea {outcome.point} ignorada "
-                                f"(solo {mapping.line})"
-                            ] = None
+                            if not alternate:
+                                warnings[
+                                    f"{bookmaker.key} {market.key}: línea {outcome.point} "
+                                    f"ignorada (solo {mapping.line})"
+                                ] = None
                             continue
                         selection = mapping.resolve(outcome, raw)
                         if selection is None or selection in seen:

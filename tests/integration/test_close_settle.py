@@ -15,6 +15,7 @@ from tests.factories import make_quote
 from tests.integration.test_tracking import _make_pick
 from tipster.config import Settings
 from tipster.domain.models import OddsQuote
+from tipster.errors import BudgetExceededError, ProviderUnavailableError
 from tipster.providers.base import MatchScore, OddsBatch, OddsRequest, RequestRecord, ScoreBatch
 from tipster.services.close import CloseService
 from tipster.services.settle import SettleService
@@ -40,16 +41,37 @@ def _record(endpoint: str = "/v4/sports/soccer_spain_la_liga/odds") -> RequestRe
 class FakeOdds:
     name = "the_odds_api"
 
-    def __init__(self, quotes: list[OddsQuote], warnings: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        quotes: list[OddsQuote],
+        warnings: list[str] | None = None,
+        alternate: list[OddsQuote] | Exception | None = None,
+    ) -> None:
         self.quotes = quotes
         self.warnings = warnings or []
+        self.alternate = alternate  # lo que da el endpoint de líneas alternativas
         self.requests: list[OddsRequest] = []
+        self.alternate_requests: list[tuple[str, str, str, str]] = []
 
     def fetch_odds(self, request: OddsRequest) -> OddsBatch:
         self.requests.append(request)
         return OddsBatch(
-            competition_id=request.competition_id, events=[], external_ids={},
+            competition_id=request.competition_id, events=[],
+            external_ids={e: f"x{e}" for e in ("e1", "e2")},
             quotes=self.quotes, request=_record(), warnings=self.warnings,
+        )  # fmt: skip
+
+    def fetch_alternate_odds(
+        self, competition_id: str, external_event_id: str, market_id: str, bookmaker_id: str
+    ) -> OddsBatch | None:
+        self.alternate_requests.append((competition_id, external_event_id, market_id, bookmaker_id))
+        if isinstance(self.alternate, Exception):
+            raise self.alternate
+        if self.alternate is None:
+            return None
+        return OddsBatch(
+            competition_id=competition_id, events=[], external_ids={},
+            quotes=self.alternate, request=_record("/alternativas"), warnings=[],
         )  # fmt: skip
 
     def list_competitions(self):  # type: ignore[no-untyped-def]
@@ -228,6 +250,50 @@ def test_sin_la_linea_25_el_cierre_se_pierde_y_el_aviso_lo_explica(
     result = _close(conn, FakeOdds([], warnings=[warning]))
     assert result.captured == [] and pick not in result.unreliable
     assert result.missing and f"laliga: {warning}" in result.warnings
+
+
+def test_si_la_linea_se_mueve_el_cierre_sale_de_las_alternativas(
+    conn: sqlite3.Connection,
+) -> None:
+    """Dos picks del mismo partido y mercado: una sola petición extra, y los dos con CLV."""
+    first = _open(conn, "e1", minutes_to_kickoff=10, market_id="ou_2.5", selection="mas", price=2.2)
+    second = _open(conn, "e1", minutes_to_kickoff=10, market_id="ou_2.5", selection="menos")
+    provider = FakeOdds([], alternate=_pinnacle("e1", (1.90, 1.90), market="ou_2.5"))
+    result = _close(conn, provider)
+    assert sorted(result.captured) == sorted(result.recovered) == [first, second]
+    assert result.missing == []
+    assert provider.alternate_requests == [("laliga", "xe1", "ou_2.5", "pinnacle")]
+    row = conn.execute("SELECT clv, closing_reliable FROM picks WHERE id = ?", (first,)).fetchone()
+    assert (row["clv"], row["closing_reliable"]) == (pytest.approx(0.10), 1)  # 2,20 / 2,00 − 1
+    # el crédito extra queda registrado
+    endpoints = [r[0] for r in conn.execute("SELECT endpoint FROM provider_requests")]
+    assert endpoints.count("/alternativas") == 1
+
+
+def test_con_la_linea_principal_no_se_piden_alternativas(conn: sqlite3.Connection) -> None:
+    _open(conn, "e1", minutes_to_kickoff=10, market_id="ou_2.5", selection="mas")
+    provider = FakeOdds(_pinnacle("e1", (1.90, 1.90), market="ou_2.5"))
+    result = _close(conn, provider)
+    assert len(result.captured) == 1
+    assert result.recovered == [] and provider.alternate_requests == []
+
+
+@pytest.mark.parametrize(
+    ("error", "aborts"),
+    [
+        (ProviderUnavailableError("caído", _record()), False),
+        (BudgetExceededError("sin presupuesto"), True),
+    ],
+)
+def test_un_fallo_en_las_alternativas_no_pierde_los_demas_cierres(
+    conn: sqlite3.Connection, error: Exception, aborts: bool
+) -> None:
+    lost = _open(conn, "e1", minutes_to_kickoff=10, market_id="ou_2.5", selection="mas")
+    kept = _open(conn, "e2", minutes_to_kickoff=10)
+    result = _close(conn, FakeOdds(_pinnacle("e2", (1.80, 3.60, 3.60)), alternate=error))
+    assert result.captured == [kept] and lost not in result.recovered
+    assert len(result.missing) == 1
+    assert (result.aborted is not None) is aborts
 
 
 def test_close_con_over_under(conn: sqlite3.Connection) -> None:
